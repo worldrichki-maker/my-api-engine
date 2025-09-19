@@ -1,0 +1,115 @@
+<?php
+// Set the content type to JSON for API response
+header('Content-Type: application/json');
+header("Access-Control-Allow-Origin: *"); // Allows any website to call this API
+
+// All the functions from the original script are kept here
+// No changes needed in the functions themselves
+
+function getContent($url, $geturl = false) {
+    $ch = curl_init();
+    $options = array(
+        CURLOPT_URL            => $url,
+        CURLOPT_RETURNTRANSFER => true,
+        CURLOPT_HEADER         => false,
+        CURLOPT_FOLLOWLOCATION => true,
+        CURLOPT_USERAGENT      => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36',
+        CURLOPT_ENCODING       => "utf-8",
+        CURLOPT_AUTOREFERER    => false,
+        CURLOPT_COOKIEJAR      => '/tmp/cookie.txt', // Use temp folder for cookies in Vercel
+        CURLOPT_COOKIEFILE     => '/tmp/cookie.txt',
+        CURLOPT_REFERER        => 'https://www.tiktok.com/',
+        CURLOPT_CONNECTTIMEOUT => 30,
+        CURLOPT_SSL_VERIFYHOST => false,
+        CURLOPT_SSL_VERIFYPEER => false,
+        CURLOPT_TIMEOUT        => 30,
+        CURLOPT_MAXREDIRS      => 10,
+    );
+    curl_setopt_array($ch, $options);
+    if (defined('CURLOPT_IPRESOLVE') && defined('CURL_IPRESOLVE_V4')) {
+        curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+    }
+    $data = curl_exec($ch);
+    if ($geturl === true) {
+        return curl_getinfo($ch, CURLINFO_EFFECTIVE_URL);
+    }
+    curl_close($ch);
+    return strval($data);
+}
+
+function escape_sequence_decode($str) {
+    $regex = '/\\\u([dD][89abAB][\da-fA-F]{2})\\\u([dD][c-fC-F][\da-fA-F]{2})
+              |\\\u([\da-fA-F]{4})/sx';
+    return preg_replace_callback($regex, function ($matches) {
+        if (isset($matches[3])) {
+            $cp = hexdec($matches[3]);
+        } else {
+            $lead = hexdec($matches[1]);
+            $trail = hexdec($matches[2]);
+            $cp = ($lead << 10) + $trail + 0x10000 - (0xD800 << 10) - 0xDC00;
+        }
+        if ($cp > 0xD7FF && 0xE000 > $cp) {
+            $cp = 0xFFFD;
+        }
+        if ($cp < 0x80) {
+            return chr($cp);
+        } else if ($cp < 0xA0) {
+            return chr(0xC0 | $cp >> 6) . chr(0x80 | $cp & 0x3F);
+        }
+        return html_entity_decode('&#' . $cp . ';');
+    }, $str);
+}
+
+function getDownloadableLink($video_id) {
+    $tiktok_api_link = "https://www.tiktok.com/api/related/item_list/?WebIdLastTime=0&aid=1988&app_language=en&app_name=tiktok_web&browser_language=en-US&browser_name=Mozilla&browser_online=true&browser_platform=Win32&browser_version=5.0%20%28Windows%20NT%2010.0%3B%20Win64%3B%20x64%29%20AppleWebKit%2F537.36%20%28KHTML%2C%20like%20Gecko%29%20Chrome/128.0.0.0%20Safari%2F537.36&channel=tiktok_web&cookie_enabled=true&count=16&coverFormat=2&cursor=0&itemID=$video_id&language=en&referer=&region=BD&tz_name=Asia%2FDhaka&verifyFp=verify_m0wp2e8o_qTzeGzyS_CGQe_4LkT_Bqce_tJvFVCXeDqSb";
+    $data = getContent($tiktok_api_link);
+    $json = json_decode($data, true);
+    if(isset($json['itemList'])){
+        foreach ($json['itemList'] as $video) {
+            if(isset($video['video']['id']) && $video['video']['id'] == $video_id && isset($video['video']['downloadAddr'])){
+                 return $video['video']['downloadAddr'];
+            }
+        }
+    }
+    return "";
+}
+
+// Main API Logic Starts Here
+if (isset($_GET['url']) && !empty($_GET['url'])) {
+    $url = trim($_GET['url']);
+    $resp = getContent($url);
+    
+    preg_match('/"downloadAddr":"([^"]+)"/', $resp, $watermark_matches);
+    preg_match('/"itemStruct":{"id":"([^"]+)"/', $resp, $id_matches);
+
+    if (isset($watermark_matches[1]) && isset($id_matches[1])) {
+        // With Watermark Link
+        $contentURL = escape_sequence_decode($watermark_matches[1]);
+        
+        // Without Watermark Link
+        $video_id = $id_matches[1];
+        $cleanVideoURL = getDownloadableLink($video_id);
+        $cleanVideoURL = getContent($cleanVideoURL, true);
+
+        if(!empty($cleanVideoURL)){
+            $response = [
+                'success' => true,
+                'message' => 'Video found!',
+                'links' => [
+                    ['url' => $cleanVideoURL, 'type' => 'Without Watermark', 'quality' => 'HD'],
+                    ['url' => $contentURL, 'type' => 'With Watermark', 'quality' => 'SD']
+                ]
+            ];
+        } else {
+            $response = ['success' => false, 'message' => 'Could not fetch the watermark-free version.'];
+        }
+    } else {
+        $response = ['success' => false, 'message' => 'Video not found. Please check the URL.'];
+    }
+} else {
+    $response = ['success' => false, 'message' => 'No URL provided.'];
+}
+
+echo json_encode($response, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+?>
